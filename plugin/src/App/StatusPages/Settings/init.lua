@@ -174,6 +174,103 @@ function SettingsPage:render()
 				}),
 			}),
 
+			DeletionGuard = e(Setting, {
+				id = "deletionGuard",
+				name = "Deletion Guard",
+				description = "Ask before a sync deletes many instances or empties a folder",
+				transparency = self.props.transparency,
+				layoutOrder = layoutIncrement(),
+			}),
+
+			DeletionGuardThreshold = e(Setting, {
+				id = "deletionGuardThreshold",
+				name = "Deletion Guard Threshold",
+				description = "How many deleted instances trigger the deletion guard",
+				transparency = self.props.transparency,
+				layoutOrder = layoutIncrement(),
+				visible = Settings:getBinding("deletionGuard"),
+				input = e(TextInput, {
+					size = UDim2.new(0, 40, 0, 28),
+					text = Settings:getBinding("deletionGuardThreshold"):map(function(value)
+						return tostring(value)
+					end),
+					transparency = self.props.transparency,
+					enabled = true,
+					onEntered = function(text)
+						local number = tonumber(string.match(text, "%d+"))
+						if number then
+							Settings:set("deletionGuardThreshold", math.clamp(number, 1, 9999))
+						else
+							Settings:set("deletionGuardThreshold", Settings:get("deletionGuardThreshold"))
+						end
+					end,
+				}),
+			}),
+
+			ArchiveOnSync = e(Setting, {
+				id = "archiveOnSync",
+				name = "Archive Studio Work",
+				description = "Copy Studio work a sync deletes or overwrites into ServerStorage.RojoxArchive",
+				transparency = self.props.transparency,
+				layoutOrder = layoutIncrement(),
+			}),
+
+			PlaceGuard = e(Setting, {
+				id = "placeGuard",
+				name = "Place Guard",
+				description = "Ask before syncing a project into a place it has not been synced to before",
+				transparency = self.props.transparency,
+				layoutOrder = layoutIncrement(),
+			}),
+
+			SyncHeartbeat = e(Setting, {
+				id = "syncHeartbeat",
+				name = "Sync Heartbeat",
+				description = "Check the server every few seconds and report a lost connection",
+				transparency = self.props.transparency,
+				layoutOrder = layoutIncrement(),
+			}),
+
+			ReconnectOnLoss = e(Setting, {
+				id = "reconnectOnLoss",
+				name = "Reconnect On Loss",
+				description = "Keep retrying for two minutes after the connection is lost",
+				transparency = self.props.transparency,
+				layoutOrder = layoutIncrement(),
+			}),
+
+			AutoConnect = e(Setting, {
+				id = "autoConnect",
+				name = "Auto Connect",
+				description = "Connect on its own when a server lists this place in servePlaceIds",
+				transparency = self.props.transparency,
+				layoutOrder = layoutIncrement(),
+			}),
+
+			Mirror = e(Setting, {
+				id = "mirror",
+				name = "Studio Mirror",
+				description = "Write the folders listed in rojox.toml to disk as they change in Studio",
+				transparency = self.props.transparency,
+				layoutOrder = layoutIncrement(),
+			}),
+
+			StudioOwned = e(Setting, {
+				id = "studioOwned",
+				name = "Studio-Owned Scripts",
+				description = "Write edits to scripts in the [owned] paths of rojox.toml back to disk, and keep them over disk changes",
+				transparency = self.props.transparency,
+				layoutOrder = layoutIncrement(),
+			}),
+
+			SyncLog = e(Setting, {
+				id = "syncLog",
+				name = "Sync Log",
+				description = "Print what each sync changed to Output",
+				transparency = self.props.transparency,
+				layoutOrder = layoutIncrement(),
+			}),
+
 			PlaySounds = e(Setting, {
 				id = "playSounds",
 				name = "Play Sounds",

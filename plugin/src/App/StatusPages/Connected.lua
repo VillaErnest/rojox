@@ -205,10 +205,11 @@ function ChangesViewer:render()
 end
 
 local function ConnectionDetails(props)
+	local hasProjectFile = props.projectFile ~= nil and props.projectFile ~= ""
 	return Theme.with(function(theme)
 		return e(BorderedContainer, {
 			transparency = props.transparency,
-			size = UDim2.new(1, 0, 0, 70),
+			size = UDim2.new(1, 0, 0, if hasProjectFile then 88 else 70),
 			layoutOrder = props.layoutOrder,
 		}, {
 			TextContainer = e("Frame", {
@@ -222,6 +223,7 @@ local function ConnectionDetails(props)
 					TextColor3 = theme.ConnectionDetails.ProjectNameColor,
 					TextTransparency = props.transparency,
 					TextXAlignment = Enum.TextXAlignment.Left,
+					TextTruncate = Enum.TextTruncate.AtEnd,
 
 					Size = UDim2.new(1, 0, 0, theme.TextSize.Large),
 
@@ -236,12 +238,30 @@ local function ConnectionDetails(props)
 					TextColor3 = theme.ConnectionDetails.AddressColor,
 					TextTransparency = props.transparency,
 					TextXAlignment = Enum.TextXAlignment.Left,
+					TextTruncate = Enum.TextTruncate.AtEnd,
 
 					Size = UDim2.new(1, 0, 0, theme.TextSize.Medium),
 
 					LayoutOrder = 2,
 					BackgroundTransparency = 1,
 				}),
+
+				ProjectFile = if hasProjectFile
+					then e("TextLabel", {
+						Text = props.projectFile,
+						FontFace = theme.Font.Code,
+						TextSize = theme.TextSize.Medium,
+						TextColor3 = theme.ConnectionDetails.AddressColor,
+						TextTransparency = props.transparency,
+						TextXAlignment = Enum.TextXAlignment.Left,
+						TextTruncate = Enum.TextTruncate.AtEnd,
+
+						Size = UDim2.new(1, 0, 0, theme.TextSize.Medium),
+
+						LayoutOrder = 3,
+						BackgroundTransparency = 1,
+					})
+					else nil,
 
 				Layout = e("UIListLayout", {
 					VerticalAlignment = Enum.VerticalAlignment.Center,
@@ -436,6 +456,7 @@ function ConnectedPage:render()
 			ConnectionDetails = e(ConnectionDetails, {
 				projectName = self.state.projectName,
 				address = self.state.address,
+				projectFile = self.state.projectFile,
 				transparency = self.props.transparency,
 				layoutOrder = 2,
 
@@ -622,6 +643,7 @@ function ConnectedPage.getDerivedStateFromProps(props)
 	return {
 		projectName = props.projectName,
 		address = props.address,
+		projectFile = props.projectFile,
 	}
 end
 

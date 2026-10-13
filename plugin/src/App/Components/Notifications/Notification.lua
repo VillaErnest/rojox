@@ -149,6 +149,13 @@ function Notification:render()
 				transparency = transparency,
 				size = UDim2.fromScale(1, 1),
 			}, {
+				Accent = e("Frame", {
+					BackgroundColor3 = theme.BrandColor,
+					BackgroundTransparency = transparency,
+					BorderSizePixel = 0,
+					Size = UDim2.new(0, 4, 1, paddingY),
+					Position = UDim2.new(0, -17, 0, -paddingY / 2),
+				}),
 				Contents = e("Frame", {
 					Size = UDim2.fromScale(1, 1),
 					BackgroundTransparency = 1,

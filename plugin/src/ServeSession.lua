@@ -19,6 +19,10 @@ local Reconciler = require(script.Parent.Reconciler)
 local strict = require(script.Parent.strict)
 local Settings = require(script.Parent.Settings)
 local orderSwaps = require(script.Parent.orderSwaps)
+local DeletionGuard = require(script.Parent.DeletionGuard)
+local RojoxArchive = require(script.Parent.RojoxArchive)
+local RojoxMirror = require(script.Parent.RojoxMirror)
+local RojoxOwned = require(script.Parent.RojoxOwned)
 
 local Status = strict("Session.Status", {
 	NotStarted = "NotStarted",
@@ -55,10 +59,17 @@ local function attemptReparent(instance, parent)
 	end)
 end
 
+local HEARTBEAT_SECONDS = 5
+local HEARTBEAT_TIMEOUT = 4
+local HEARTBEAT_MISSES = 2
+local LOST_PREFIX = "Rojox lost the sync connection: "
+local HISTORY_LIMIT = 50
+
 local ServeSession = {}
 ServeSession.__index = ServeSession
 
 ServeSession.Status = Status
+ServeSession.LostPrefix = LOST_PREFIX
 
 local validateServeOptions = t.strictInterface({
 	apiContext = t.table,
@@ -72,6 +83,9 @@ function ServeSession.new(options)
 	local self
 	local function onInstanceChanged(instance, propertyName)
 		if not self.__twoWaySync then
+			if self.__owned ~= nil and propertyName == "Source" then
+				self.__owned:queue(instance)
+			end
 			return
 		end
 
@@ -109,6 +123,15 @@ function ServeSession.new(options)
 		__precommitCallbacks = {},
 		__postcommitCallbacks = {},
 		__updateLoadingText = function() end,
+		__heldRemovalsCallback = nil,
+		__overwriteCallback = nil,
+		__syncedSource = setmetatable({}, { __mode = "k" }),
+		__rootInstanceId = nil,
+		__serverInfo = nil,
+		__mirror = nil,
+		__owned = nil,
+		__history = {},
+		__initialSyncDone = false,
 	}
 
 	setmetatable(self, ServeSession)
@@ -137,6 +160,211 @@ end
 
 function ServeSession:setConfirmCallback(callback)
 	self.__userConfirmCallback = callback
+end
+
+function ServeSession:__startHeartbeat()
+	if not Settings:get("syncHeartbeat") then
+		return
+	end
+	task.spawn(function()
+		local misses = 0
+		while self.__status == Status.Connected do
+			task.wait(HEARTBEAT_SECONDS)
+			if self.__status ~= Status.Connected then
+				break
+			end
+			local ok, err = self.__apiContext:ping():timeout(HEARTBEAT_TIMEOUT):await()
+			if ok then
+				misses = 0
+				continue
+			end
+			misses += 1
+			local restarted = typeof(err) == "string" and string.find(err, "restarted") ~= nil
+			if (misses >= HEARTBEAT_MISSES or restarted) and self.__status == Status.Connected then
+				self:__stopInternal(LOST_PREFIX .. tostring(err))
+				break
+			end
+		end
+	end)
+end
+
+function ServeSession:__startMirror(serverInfo)
+	local rojoxInfo = serverInfo.rojox
+	if not Settings:get("mirror") or rojoxInfo == nil or rojoxInfo.mirrorRoots == nil then
+		return
+	end
+	if #rojoxInfo.mirrorRoots == 0 then
+		return
+	end
+	self.__mirror = RojoxMirror.new(self.__apiContext, rojoxInfo.mirrorRoots)
+	self.__mirror:start()
+end
+
+function ServeSession:__startOwned(serverInfo)
+	local rojoxInfo = serverInfo.rojox
+	if not Settings:get("studioOwned") or rojoxInfo == nil or rojoxInfo.ownedRoots == nil then
+		return
+	end
+	if #rojoxInfo.ownedRoots == 0 then
+		return
+	end
+	self.__owned = RojoxOwned.new(self.__instanceMap, rojoxInfo.ownedRoots, function(instance)
+		self.__changeBatcher:add(instance, "Source")
+		self:__recordSource(instance)
+	end)
+	Log.info("[Rojox] Studio owns {} folder(s): their script edits are written to disk", #rojoxInfo.ownedRoots)
+end
+
+function ServeSession:__keepOwnedEdits(patch)
+	local owned = self.__owned
+	if owned == nil then
+		return
+	end
+	for _, update in patch.updated do
+		local changed = update.changedProperties
+		local instance = self.__instanceMap.fromIds[update.id]
+		if changed == nil or changed.Source == nil or instance == nil or not owned:isOwned(instance) then
+			continue
+		end
+		local ok, source = pcall(function()
+			return instance.Source
+		end)
+		local edited = ok and self.__syncedSource[instance] ~= nil and source ~= self.__syncedSource[instance]
+		if owned:isPending(instance) or edited then
+			changed.Source = nil
+			Log.warn("[Rojox] Kept the Studio edit of {}; it will be written to disk", instance:GetFullName())
+			owned:queue(instance)
+		end
+	end
+end
+
+function ServeSession:mirrorNow(): boolean
+	if self.__mirror == nil then
+		return false
+	end
+	self.__mirror:markAll()
+	task.spawn(self.__mirror.flush, self.__mirror)
+	return true
+end
+
+function ServeSession:getHistory()
+	return table.clone(self.__history)
+end
+
+function ServeSession:getServerInfo()
+	return self.__serverInfo
+end
+
+function ServeSession:setOverwriteCallback(callback)
+	self.__overwriteCallback = callback
+end
+
+function ServeSession:__recordSource(instance)
+	if instance ~= nil and instance:IsA("LuaSourceContainer") then
+		local ok, source = pcall(function()
+			return instance.Source
+		end)
+		if ok then
+			self.__syncedSource[instance] = source
+		end
+	end
+end
+
+function ServeSession:__recordAllSources()
+	for instance in self.__instanceMap.fromInstances do
+		self:__recordSource(instance)
+	end
+end
+
+function ServeSession:__protectStudioWork(patch)
+	if not Settings:get("archiveOnSync") then
+		return
+	end
+
+	local removed = {}
+	for _, entry in patch.removed do
+		local instance = if typeof(entry) == "Instance" then entry else self.__instanceMap.fromIds[entry]
+		if instance ~= nil then
+			table.insert(removed, instance)
+		end
+	end
+	if not self.__initialSyncDone then
+		RojoxArchive.store(removed, "removed by initial sync")
+	else
+		RojoxArchive.store(RojoxArchive.withStudioEdits(removed, self.__syncedSource), "Studio edits deleted by sync")
+	end
+
+	if self.__twoWaySync then
+		return
+	end
+	local overwritten = {}
+	for _, update in patch.updated do
+		local instance = self.__instanceMap.fromIds[update.id]
+		if instance ~= nil and update.changedProperties ~= nil and update.changedProperties.Source ~= nil then
+			table.insert(overwritten, instance)
+		end
+	end
+	local edited = if self.__initialSyncDone
+		then RojoxArchive.withStudioEdits(overwritten, self.__syncedSource)
+		else overwritten
+	if #edited > 0 then
+		local _, batch = RojoxArchive.store(edited, "Studio edits overwritten by sync")
+		if self.__overwriteCallback then
+			self.__overwriteCallback(edited, batch)
+		end
+	end
+end
+
+function ServeSession:__recordPatchSources(patch)
+	for _, update in patch.updated do
+		if update.changedProperties ~= nil and update.changedProperties.Source ~= nil then
+			self:__recordSource(self.__instanceMap.fromIds[update.id])
+		end
+	end
+	for id in patch.added do
+		self:__recordSource(self.__instanceMap.fromIds[id])
+	end
+end
+
+function ServeSession:verify()
+	if self.__status ~= Status.Connected or self.__rootInstanceId == nil then
+		return Promise.reject("Not connected")
+	end
+	return self.__apiContext:read({ self.__rootInstanceId }):andThen(function(readResponseBody)
+		local checked, differing, missing = 0, {}, {}
+		for id, virtualInstance in readResponseBody.instances do
+			local encoded = virtualInstance.Properties and virtualInstance.Properties.Source
+			if encoded == nil then
+				continue
+			end
+			checked += 1
+			local instance = self.__instanceMap.fromIds[id]
+			if instance == nil then
+				table.insert(missing, virtualInstance.Name)
+				continue
+			end
+			local _, diskSource = next(encoded)
+			local ok, studioSource = pcall(function()
+				return (instance :: any).Source
+			end)
+			if ok and studioSource ~= diskSource then
+				table.insert(differing, instance:GetFullName())
+			end
+		end
+		table.sort(differing)
+		return { Checked = checked, Differing = differing, Missing = missing }
+	end)
+end
+
+function ServeSession:setHeldRemovalsCallback(callback)
+	self.__heldRemovalsCallback = callback
+end
+
+function ServeSession:applyHeldRemovals(patch)
+	if self.__status ~= Status.Connected then
+		return
+	end
+	self:__applyPatch(patch)
 end
 
 function ServeSession:setUpdateLoadingTextCallback(callback)
@@ -200,6 +428,9 @@ function ServeSession:start()
 			return self:__initialSync(serverInfo):andThen(function()
 				self:setLoadingText("Starting sync loop...")
 				self:__setStatus(Status.Connected, serverInfo.projectName)
+				self:__startHeartbeat()
+				self:__startMirror(serverInfo)
+				self:__startOwned(serverInfo)
 				self:__applyGameAndPlaceId(serverInfo)
 
 				return self.__apiContext:connectWebSocket({
@@ -211,7 +442,16 @@ function ServeSession:start()
 						Log.debug("Received {} messages from Rojo server", #messagesPacket.messages)
 
 						for _, message in messagesPacket.messages do
-							self:__applyPatch(message)
+							local guarded, count, emptied = DeletionGuard.check(message, self.__instanceMap)
+							if guarded and self.__heldRemovalsCallback then
+								self:__applyPatch(DeletionGuard.withoutRemovals(message))
+								self.__heldRemovalsCallback(
+									DeletionGuard.onlyRemovals(message),
+									DeletionGuard.describe(count, emptied)
+								)
+							else
+								self:__applyPatch(message)
+							end
 						end
 						self.__apiContext:setMessageCursor(messagesPacket.messageCursor)
 					end,
@@ -406,6 +646,16 @@ end
 
 function ServeSession:__applyPatch(patch)
 	local patchTimestamp = DateTime.now():FormatLocalTime("LTS", "en-us")
+	if not PatchSet.isEmpty(patch) then
+		local summary = PatchSet.humanSummary(self.__instanceMap, patch)
+		table.insert(self.__history, 1, { time = patchTimestamp, summary = summary })
+		if #self.__history > HISTORY_LIMIT then
+			table.remove(self.__history)
+		end
+		if Settings:get("syncLog") then
+			Log.info("[Rojox {}] {}", patchTimestamp, summary)
+		end
+	end
 	local historyRecording = ChangeHistoryService:TryBeginRecording("Rojo: Patch " .. patchTimestamp)
 	if not historyRecording then
 		-- There can only be one recording at a time
@@ -423,7 +673,13 @@ function ServeSession:__applyPatch(patch)
 	end
 	Timer.stop()
 
+	self:__keepOwnedEdits(patch)
+	self:__protectStudioWork(patch)
+
 	local patchApplySuccess, unappliedPatch = pcall(self.__reconciler.applyPatch, self.__reconciler, patch)
+	if patchApplySuccess then
+		self:__recordPatchSources(patch)
+	end
 	if not patchApplySuccess then
 		if historyRecording then
 			ChangeHistoryService:FinishRecording(historyRecording, Enum.FinishRecordingOperation.Commit)
@@ -485,6 +741,8 @@ function ServeSession:__applyPatch(patch)
 end
 
 function ServeSession:__initialSync(serverInfo)
+	self.__rootInstanceId = serverInfo.rootInstanceId
+	self.__serverInfo = serverInfo
 	return self.__apiContext:read({ serverInfo.rootInstanceId }):andThen(function(readResponseBody)
 		-- Tell the API Context that we're up-to-date with the version of
 		-- the tree defined in this response.
@@ -561,6 +819,13 @@ function ServeSession:__initialSync(serverInfo)
 			return self.__apiContext:write(inversePatch)
 		elseif userDecision == "Accept" then
 			self:__applyPatch(catchUpPatch)
+			self:__recordAllSources()
+			self.__initialSyncDone = true
+			return Promise.resolve()
+		elseif userDecision == "AcceptKeep" then
+			self:__applyPatch(DeletionGuard.withoutRemovals(catchUpPatch))
+			self:__recordAllSources()
+			self.__initialSyncDone = true
 			return Promise.resolve()
 		else
 			return Promise.reject("Invalid user decision: " .. userDecision)
@@ -569,6 +834,14 @@ function ServeSession:__initialSync(serverInfo)
 end
 
 function ServeSession:__stopInternal(err)
+	if self.__mirror ~= nil then
+		self.__mirror:stop()
+		self.__mirror = nil
+	end
+	if self.__owned ~= nil then
+		self.__owned:stop()
+		self.__owned = nil
+	end
 	self:__setStatus(Status.Disconnected, err)
 	self.__apiContext:disconnect()
 	self.__instanceMap:stop()

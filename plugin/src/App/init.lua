@@ -2,6 +2,7 @@ local ChangeHistoryService = game:GetService("ChangeHistoryService")
 local Players = game:GetService("Players")
 local ServerStorage = game:GetService("ServerStorage")
 local RunService = game:GetService("RunService")
+local Selection = game:GetService("Selection")
 
 local Rojo = script:FindFirstAncestor("Rojo")
 local Plugin = Rojo.Plugin
@@ -20,6 +21,7 @@ local Dictionary = require(Plugin.Dictionary)
 local ServeSession = require(Plugin.ServeSession)
 local ApiContext = require(Plugin.ApiContext)
 local PatchSet = require(Plugin.PatchSet)
+local DeletionGuard = require(Plugin.DeletionGuard)
 local PatchTree = require(Plugin.PatchTree)
 local preloadAssets = require(Plugin.preloadAssets)
 local soundPlayer = require(Plugin.soundPlayer)
@@ -34,6 +36,7 @@ local StudioPluginAction = require(script.Components.Studio.StudioPluginAction)
 local StudioToolbar = require(script.Components.Studio.StudioToolbar)
 local StudioToggleButton = require(script.Components.Studio.StudioToggleButton)
 local StudioPluginGui = require(script.Components.Studio.StudioPluginGui)
+local SyncHistory = require(script.Components.SyncHistory)
 local StudioPluginContext = require(script.Components.Studio.StudioPluginContext)
 local StatusPages = require(script.StatusPages)
 
@@ -154,6 +157,15 @@ function App:init()
 				self:checkSyncReminder()
 			end
 		end)
+
+		self:startAutoConnect()
+		self.disconnectAutoConnectChanged = Settings:onChanged("autoConnect", function(enabled)
+			if enabled then
+				self:startAutoConnect()
+			else
+				self.autoConnectThread = nil
+			end
+		end)
 	end
 
 	if self:isAutoConnectPlaytestServerAvailable() then
@@ -186,6 +198,11 @@ function App:willUnmount()
 	end
 
 	self:stopSyncReminderPolling()
+
+	self.autoConnectThread = nil
+	if self.disconnectAutoConnectChanged then
+		self.disconnectAutoConnectChanged()
+	end
 
 	self.autoConnectPlaytestServerListener()
 	self:clearRunningConnectionInfo()
@@ -399,6 +416,44 @@ function App:findActiveServer()
 		apiContext:disconnect()
 		return serverInfo, host, port
 	end)
+end
+
+function App:isAutoConnectTarget(serverInfo): boolean
+	if game.PlaceId == 0 or serverInfo == nil or serverInfo.expectedPlaceIds == nil then
+		return false
+	end
+	if serverInfo.sessionId ~= nil and serverInfo.sessionId == self.autoConnectSkippedSession then
+		return false
+	end
+	return table.find(serverInfo.expectedPlaceIds, game.PlaceId) ~= nil
+end
+
+function App:startAutoConnect()
+	if self.autoConnectThread ~= nil or not Settings:get("autoConnect") then
+		return
+	end
+
+	local thread
+	thread = task.spawn(function()
+		while self.autoConnectThread == thread do
+			if self.serveSession == nil and not self.reconnectingAfterLoss and self:isSyncLockAvailable() then
+				local found, serverInfo = self:findActiveServer():await()
+				if
+					found
+					and self.autoConnectThread == thread
+					and self.serveSession == nil
+					and self:isAutoConnectTarget(serverInfo)
+				then
+					self:addNotification({
+						text = `Auto connect found project '{serverInfo.projectName}', syncing...`,
+					})
+					self:startSession()
+				end
+			end
+			task.wait(5)
+		end
+	end)
+	self.autoConnectThread = thread
 end
 
 function App:tryAutoReconnect()
@@ -644,6 +699,7 @@ function App:startSession()
 		})
 	end)
 	self.cleanupPostcommit = serveSession:hookPostcommit(function(patch, instanceMap, unappliedPatch)
+		self:setState({ syncHistory = serveSession:getHistory() })
 		local now = DateTime.now().UnixTimestamp
 		self:setState(function(prevState)
 			local oldPatchData = prevState.patchData
@@ -686,14 +742,25 @@ function App:startSession()
 			})
 		elseif status == ServeSession.Status.Connected then
 			self.knownProjects[details] = true
+			self:rememberPlace(details)
 			self:setPriorSyncInfo(host, port, details)
 			self:setRunningConnectionInfo(baseUrl)
 
 			local address = ("%s:%s"):format(host, port)
+			local projectFile = ""
+			local serverInfo = serveSession:getServerInfo()
+			local rojoxInfo = serverInfo and serverInfo.rojox
+			if rojoxInfo ~= nil and rojoxInfo.projectFile ~= "" then
+				projectFile = rojoxInfo.projectFile
+				if #rojoxInfo.ignoredPaths > 0 then
+					projectFile ..= string.format(" (ignores %d)", #rojoxInfo.ignoredPaths)
+				end
+			end
 			self:setState({
 				appStatus = AppStatus.Connected,
 				projectName = details,
 				address = address,
+				projectFile = projectFile,
 				toolbarIcon = Assets.Images.PluginButtonConnected,
 			})
 			self:addNotification({
@@ -715,6 +782,12 @@ function App:startSession()
 			-- disconnection was from an error.
 			if details ~= nil then
 				Log.warn("Disconnected from an error: {}", details)
+				if
+					string.find(tostring(details), ServeSession.LostPrefix, 1, true) ~= nil
+					and Settings:get("reconnectOnLoss")
+				then
+					self:reconnectAfterLoss()
+				end
 
 				self:setState({
 					appStatus = AppStatus.Error,
@@ -750,7 +823,19 @@ function App:startSession()
 			return "Accept"
 		end
 
-		local confirmationBehavior = Settings:get("confirmationBehavior")
+		local guarded, removalCount, emptied = DeletionGuard.check(patch, instanceMap)
+		local strangePlace = self:isStrangePlace(serverInfo)
+		if
+			Settings:get("autoConnect")
+			and not guarded
+			and not strangePlace
+			and not self.knownProjects[serverInfo.projectName]
+			and self:isAutoConnectTarget(serverInfo)
+		then
+			Log.trace("Accepting patch without confirmation because auto connect matched this place")
+			return "Accept"
+		end
+		local confirmationBehavior = if guarded or strangePlace then "Guarded" else Settings:get("confirmationBehavior")
 		if confirmationBehavior == "Initial" then
 			-- Only confirm if we haven't synced this project yet this session
 			if self.knownProjects[serverInfo.projectName] then
@@ -786,7 +871,8 @@ function App:startSession()
 		-- The datamodel name gets overwritten by Studio, making confirmation of it intrusive
 		-- and unnecessary. This special case allows it to be accepted without confirmation.
 		if
-			PatchSet.hasAdditions(patch) == false
+			not guarded
+			and PatchSet.hasAdditions(patch) == false
 			and PatchSet.hasRemoves(patch) == false
 			and PatchSet.containsOnlyInstance(patch, instanceMap, game)
 		then
@@ -809,24 +895,185 @@ function App:startSession()
 			patchTree = PatchTree.build(patch, instanceMap, { "Property", "Current", "Incoming" }),
 			confirmData = {
 				serverInfo = serverInfo,
+				guarded = guarded,
 			},
 			toolbarIcon = Assets.Images.PluginButton,
 		})
 
 		self:addNotification({
-			text = string.format(
-				"Please accept%sor abort the initializing sync session.",
-				Settings:get("twoWaySync") and ", reject, " or " "
-			),
-			timeout = 7,
+			text = if strangePlace
+				then string.format(
+					"%s has only been synced to other places before. Check this is the right place before accepting.",
+					serverInfo.projectName
+				)
+				elseif guarded then string.format(
+					"This sync would delete %s. Accept to delete, Keep Studio's to sync everything else, or abort.",
+					DeletionGuard.describe(removalCount, emptied)
+				)
+				else string.format(
+					"Please accept%sor abort the initializing sync session.",
+					Settings:get("twoWaySync") and ", reject, " or " "
+				),
+			timeout = if guarded or strangePlace then 30 else 7,
 		})
 
 		return self.confirmationEvent:Wait()
 	end)
 
+	serveSession:setOverwriteCallback(function(edited, batch)
+		self:addNotification({
+			text = string.format(
+				"Rojox replaced %d script%s you had edited in Studio. Your versions are saved in ServerStorage.RojoxArchive.",
+				#edited,
+				if #edited == 1 then "" else "s"
+			),
+			timeout = 30,
+			actions = {
+				Show = {
+					text = "Show",
+					style = "Solid",
+					layoutOrder = 1,
+					onClick = function()
+						if batch and batch.Parent then
+							Selection:Set({ batch })
+						end
+					end,
+				},
+			},
+		})
+	end)
+
+	serveSession:setHeldRemovalsCallback(function(heldPatch, description)
+		local close
+		close = self:addNotification({
+			text = string.format("Rojox held back a sync that would delete %s.", description),
+			timeout = 120,
+			actions = {
+				Delete = {
+					text = "Delete them",
+					style = "Solid",
+					layoutOrder = 1,
+					onClick = function()
+						serveSession:applyHeldRemovals(heldPatch)
+						if close then
+							close()
+						end
+					end,
+				},
+				Keep = {
+					text = "Keep",
+					style = "Bordered",
+					layoutOrder = 2,
+					onClick = function()
+						if close then
+							close()
+						end
+					end,
+				},
+			},
+		})
+	end)
+
 	serveSession:start()
 
 	self.serveSession = serveSession
+end
+
+function App:reconnectAfterLoss()
+	if self.reconnectingAfterLoss then
+		return
+	end
+	self.reconnectingAfterLoss = true
+	local closeNotice = self:addNotification({
+		text = "Rojox lost the sync connection. Retrying every few seconds for 2 minutes.",
+		timeout = 120,
+		actions = {
+			Stop = {
+				text = "Stop retrying",
+				style = "Bordered",
+				layoutOrder = 1,
+				onClick = function()
+					self.reconnectingAfterLoss = false
+				end,
+			},
+		},
+	})
+	task.spawn(function()
+		local deadline = os.clock() + 120
+		while self.reconnectingAfterLoss and os.clock() < deadline and self.serveSession == nil do
+			task.wait(3)
+			if not self.reconnectingAfterLoss or self.serveSession ~= nil then
+				break
+			end
+			local found = self:findActiveServer():await()
+			if found and self.reconnectingAfterLoss and self.serveSession == nil then
+				self.reconnectingAfterLoss = false
+				if closeNotice then
+					closeNotice()
+				end
+				self:startSession()
+				return
+			end
+		end
+		self.reconnectingAfterLoss = false
+	end)
+end
+
+function App:isStrangePlace(serverInfo): boolean
+	if not Settings:get("placeGuard") or serverInfo.expectedPlaceIds ~= nil or game.PlaceId == 0 then
+		return false
+	end
+	local known = Settings:get("knownPlaces")[serverInfo.projectName]
+	return known ~= nil and #known > 0 and table.find(known, game.PlaceId) == nil
+end
+
+function App:rememberPlace(projectName: string)
+	if game.PlaceId == 0 then
+		return
+	end
+	local knownPlaces = table.clone(Settings:get("knownPlaces"))
+	local known = table.clone(knownPlaces[projectName] or {})
+	if table.find(known, game.PlaceId) == nil then
+		table.insert(known, game.PlaceId)
+		knownPlaces[projectName] = known
+		Settings:set("knownPlaces", knownPlaces)
+	end
+end
+
+function App:verifySync()
+	if self.serveSession == nil then
+		self:addNotification({ text = "Connect Rojox before verifying.", timeout = 5 })
+		return
+	end
+	self.serveSession
+		:verify()
+		:andThen(function(result)
+			if #result.Differing == 0 and #result.Missing == 0 then
+				self:addNotification({
+					text = string.format("All %d synced scripts match the files on disk.", result.Checked),
+					timeout = 8,
+				})
+				return
+			end
+			for _, name in result.Differing do
+				Log.warn("[Rojox verify] differs from disk: {}", name)
+			end
+			for _, name in result.Missing do
+				Log.warn("[Rojox verify] on disk but missing in Studio: {}", name)
+			end
+			self:addNotification({
+				text = string.format(
+					"%d of %d scripts differ from disk and %d are missing in Studio. The list is in Output.",
+					#result.Differing,
+					result.Checked,
+					#result.Missing
+				),
+				timeout = 20,
+			})
+		end)
+		:catch(function(err)
+			self:addNotification({ text = "Verify failed: " .. tostring(err), timeout = 10 })
+		end)
 end
 
 function App:endSession()
@@ -836,6 +1083,7 @@ function App:endSession()
 
 	Log.trace("Disconnecting session")
 
+	self.autoConnectSkippedSession = self.serveSession.__apiContext.__sessionId
 	self.serveSession:stop()
 	self.serveSession = nil
 	self:setState({
@@ -853,7 +1101,7 @@ function App:endSession()
 end
 
 function App:render()
-	local pluginName = "Rojo " .. Version.display(Config.version)
+	local pluginName = "Rojox " .. Version.display(Config.version)
 
 	local function createPageElement(appStatus, additionalProps)
 		additionalProps = additionalProps or {}
@@ -927,6 +1175,9 @@ function App:render()
 						onAccept = function()
 							self.confirmationBindable:Fire("Accept")
 						end,
+						onKeep = function()
+							self.confirmationBindable:Fire("AcceptKeep")
+						end,
 						onReject = function()
 							self.confirmationBindable:Fire("Reject")
 						end,
@@ -939,6 +1190,7 @@ function App:render()
 					Connected = createPageElement(AppStatus.Connected, {
 						projectName = self.state.projectName,
 						address = self.state.address,
+						projectFile = self.state.projectFile,
 						patchTree = self.state.patchTree,
 						patchData = self.state.patchData,
 						serveSession = self.serveSession,
@@ -978,6 +1230,25 @@ function App:render()
 					}),
 				}),
 
+				SyncHistoryGui = e(StudioPluginGui, {
+					id = "Rojox_SyncHistory",
+					title = "Rojox sync history",
+					active = self.state.showSyncHistory == true,
+					isEphemeral = true,
+					initDockState = Enum.InitialDockState.Float,
+					overridePreviousState = false,
+					floatingSize = Vector2.new(420, 520),
+					minimumSize = Vector2.new(280, 240),
+					zIndexBehavior = Enum.ZIndexBehavior.Sibling,
+					onClose = function()
+						self:setState({ showSyncHistory = false })
+					end,
+				}, {
+					History = e(SyncHistory, {
+						entries = self.state.syncHistory,
+					}),
+				}),
+
 				RojoNotifications = e("ScreenGui", {
 					ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 					ResetOnSpawn = false,
@@ -994,8 +1265,8 @@ function App:render()
 			}),
 
 			toggleAction = e(StudioPluginAction, {
-				name = "RojoConnection",
-				title = "Rojo: Connect/Disconnect",
+				name = "RojoxConnection",
+				title = "Rojox: Connect/Disconnect",
 				description = "Toggles the server for a Rojo sync session",
 				icon = Assets.Images.PluginButton,
 				bindable = true,
@@ -1010,9 +1281,55 @@ function App:render()
 				end,
 			}),
 
+			historyAction = e(StudioPluginAction, {
+				name = "RojoxSyncHistory",
+				title = "Rojox: Sync history",
+				description = "Shows what the last 50 syncs changed",
+				icon = Assets.Images.PluginButton,
+				bindable = true,
+				onTriggered = function()
+					self:setState(function(state)
+						return {
+							showSyncHistory = not state.showSyncHistory,
+							syncHistory = if self.serveSession
+								then self.serveSession:getHistory()
+								else state.syncHistory,
+						}
+					end)
+				end,
+			}),
+
+			mirrorAction = e(StudioPluginAction, {
+				name = "RojoxMirrorNow",
+				title = "Rojox: Mirror now",
+				description = "Writes the mirrored Studio folders to disk now",
+				icon = Assets.Images.PluginButton,
+				bindable = true,
+				onTriggered = function()
+					local started = self.serveSession ~= nil and self.serveSession:mirrorNow()
+					self:addNotification({
+						text = if started
+							then "Mirroring Studio folders to disk."
+							else "Mirroring is off: connect Rojox to a server whose rojox.toml lists mirror roots.",
+						timeout = 6,
+					})
+				end,
+			}),
+
+			verifyAction = e(StudioPluginAction, {
+				name = "RojoxVerify",
+				title = "Rojox: Verify sync",
+				description = "Compares every synced script in Studio with its file on disk",
+				icon = Assets.Images.PluginButton,
+				bindable = true,
+				onTriggered = function()
+					self:verifySync()
+				end,
+			}),
+
 			connectAction = e(StudioPluginAction, {
-				name = "RojoConnect",
-				title = "Rojo: Connect",
+				name = "RojoxConnect",
+				title = "Rojox: Connect",
 				description = "Connects the server for a Rojo sync session",
 				icon = Assets.Images.PluginButton,
 				bindable = true,
@@ -1024,8 +1341,8 @@ function App:render()
 			}),
 
 			disconnectAction = e(StudioPluginAction, {
-				name = "RojoDisconnect",
-				title = "Rojo: Disconnect",
+				name = "RojoxDisconnect",
+				title = "Rojox: Disconnect",
 				description = "Disconnects the server for a Rojo sync session",
 				icon = Assets.Images.PluginButton,
 				bindable = true,
@@ -1040,8 +1357,8 @@ function App:render()
 				name = pluginName,
 			}, {
 				button = e(StudioToggleButton, {
-					name = "Rojo",
-					tooltip = "Show or hide the Rojo panel",
+					name = "Rojox",
+					tooltip = "Show or hide the Rojox panel",
 					icon = self.state.toolbarIcon,
 					active = self.state.guiEnabled,
 					enabled = true,

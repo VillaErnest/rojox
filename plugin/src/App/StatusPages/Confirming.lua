@@ -103,11 +103,25 @@ function ConfirmingPage:render()
 					})
 					else nil,
 
+				Keep = if self.props.confirmData and self.props.confirmData.guarded
+					then e(TextButton, {
+						text = "Keep Studio's",
+						style = "Bordered",
+						transparency = self.props.transparency,
+						layoutOrder = 3,
+						onClick = self.props.onKeep,
+					}, {
+						Tip = e(Tooltip.Trigger, {
+							text = "Sync everything except the deletions",
+						}),
+					})
+					else nil,
+
 				Accept = e(TextButton, {
 					text = "Accept",
 					style = "Solid",
 					transparency = self.props.transparency,
-					layoutOrder = 3,
+					layoutOrder = 4,
 					onClick = self.props.onAccept,
 				}, {
 					Tip = e(Tooltip.Trigger, {

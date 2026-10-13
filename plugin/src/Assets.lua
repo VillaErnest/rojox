@@ -17,9 +17,9 @@ local Assets = {
 	},
 	Images = {
 		Logo = "rbxassetid://5990772764",
-		PluginButton = "rbxassetid://3405341609",
-		PluginButtonConnected = "rbxassetid://9529783993",
-		PluginButtonWarning = "rbxassetid://9529784530",
+		PluginButton = "rbxassetid://138355579290824",
+		PluginButtonConnected = "rbxassetid://104406945142490",
+		PluginButtonWarning = "rbxassetid://79237153922350",
 		Icons = {
 			Close = "rbxassetid://6012985953",
 			Back = "rbxassetid://6017213752",

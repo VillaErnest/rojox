@@ -280,6 +280,29 @@ function ApiContext:connectWebSocket(packetHandlers)
 	end)
 end
 
+function ApiContext:mirror(root, child, tree)
+	local url = ("%s/api/rojox/mirror"):format(self.__baseUrl)
+	local body = Http.msgpackEncode({
+		sessionId = self.__sessionId,
+		root = root,
+		child = child,
+		tree = tree,
+	})
+
+	return Http.post(url, body):andThen(rejectFailedRequests):andThen(Http.Response.msgpack)
+end
+
+function ApiContext:ping()
+	local url = ("%s/api/rojo"):format(self.__baseUrl)
+
+	return Http.get(url):andThen(rejectFailedRequests):andThen(Http.Response.msgpack):andThen(function(body)
+		if body.sessionId ~= self.__sessionId then
+			return Promise.reject("the Rojo server was restarted")
+		end
+		return body
+	end)
+end
+
 function ApiContext:open(id)
 	local url = ("%s/api/open/%s"):format(self.__baseUrl, id)
 
