@@ -7,6 +7,12 @@ gameId: ~
 placeId: ~
 projectName: ref_properties
 protocolVersion: 5
+rojox:
+  ignoredPaths: []
+  mirrorRoots: []
+  ownedRoots: []
+  projectFile: default.project.json
+  version: 7.7.1
 rootInstanceId: id-2
 serverVersion: "[server-version]"
 sessionId: id-1

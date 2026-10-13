@@ -80,6 +80,10 @@ impl IgnorableGlob {
         self.glob.is_match(path)
     }
 
+    pub fn as_str(&self) -> &str {
+        &self.raw
+    }
+
     pub fn is_negation(&self) -> bool {
         self.negated
     }

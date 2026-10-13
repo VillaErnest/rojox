@@ -165,6 +165,20 @@ pub struct ServerInfoResponse {
     pub game_id: Option<u64>,
     pub place_id: Option<u64>,
     pub root_instance_id: Ref,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rojox: Option<RojoxInfo>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RojoxInfo {
+    pub version: String,
+    pub project_file: String,
+    pub ignored_paths: Vec<String>,
+    #[serde(default)]
+    pub mirror_roots: Vec<String>,
+    #[serde(default)]
+    pub owned_roots: Vec<Ref>,
 }
 
 /// Response body from /api/read/{id}

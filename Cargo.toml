@@ -37,6 +37,10 @@ profile-with-tracy = ["profiling/profile-with-tracy"]
 [workspace]
 members = ["crates/*"]
 
+[[bin]]
+name = "rojox"
+path = "src/main.rs"
+
 [lib]
 name = "librojo"
 path = "src/lib.rs"

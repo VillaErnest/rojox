@@ -127,18 +127,18 @@ impl SourcemapCommand {
     }
 }
 
-fn filter_nothing(_instance: &InstanceWithMeta) -> bool {
+pub(crate) fn filter_nothing(_instance: &InstanceWithMeta) -> bool {
     true
 }
 
-fn filter_non_scripts(instance: &InstanceWithMeta) -> bool {
+pub(crate) fn filter_non_scripts(instance: &InstanceWithMeta) -> bool {
     matches!(
         instance.class_name().as_str(),
         "Script" | "LocalScript" | "ModuleScript"
     )
 }
 
-fn patch_set_affects_sourcemap(
+pub(crate) fn patch_set_affects_sourcemap(
     session: &ServeSession,
     patch_set: &[AppliedPatchSet],
     filter: fn(&InstanceWithMeta) -> bool,
@@ -232,7 +232,7 @@ fn recurse_create_node<'a>(
     })
 }
 
-fn write_sourcemap(
+pub(crate) fn write_sourcemap(
     session: &ServeSession,
     output: Option<&Path>,
     filter: fn(&InstanceWithMeta) -> bool,

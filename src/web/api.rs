@@ -14,14 +14,15 @@ use rbx_dom_weak::{
 
 use crate::{
     serve_session::ServeSession,
-    snapshot::{InstanceWithMeta, PatchSet, PatchUpdate},
+    snapshot::{InstanceWithMeta, InstigatingSource, PatchSet, PatchUpdate, RojoTree},
     web::{
         interface::{
-            ErrorResponse, Instance, MessagesPacket, OpenResponse, ReadResponse,
+            ErrorResponse, Instance, MessagesPacket, OpenResponse, ReadResponse, RojoxInfo,
             ServerInfoResponse, SocketPacket, SocketPacketBody, SocketPacketType, SubscribeMessage,
             WriteRequest, WriteResponse, PROTOCOL_VERSION, SERVER_VERSION,
         },
         origin::canonical,
+        rojox_mirror,
         util::{deserialize_msgpack, msgpack, msgpack_ok, serialize_msgpack},
     },
     web_api::{
@@ -60,6 +61,7 @@ pub async fn call(
             service.handle_api_open(request).await
         }
         (&Method::POST, "/api/write") => service.handle_api_write(request).await,
+        (&Method::POST, "/api/rojox/mirror") => service.handle_rojox_mirror(request).await,
 
         (_method, path) => msgpack(
             ErrorResponse::not_found(format!("Route not found: {}", path)),
@@ -85,6 +87,7 @@ impl ApiService {
     async fn handle_api_rojo(&self) -> Response<Body> {
         let tree = self.serve_session.tree();
         let root_instance_id = tree.get_root_id();
+        let owned_roots = self.owned_roots(&tree, root_instance_id);
 
         msgpack_ok(&ServerInfoResponse {
             server_version: SERVER_VERSION.to_owned(),
@@ -96,7 +99,40 @@ impl ApiService {
             place_id: self.serve_session.place_id(),
             game_id: self.serve_session.game_id(),
             root_instance_id,
+            rojox: Some(RojoxInfo {
+                version: SERVER_VERSION.to_owned(),
+                project_file: self
+                    .serve_session
+                    .project_file()
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                ignored_paths: self.serve_session.ignored_paths(),
+                mirror_roots: self.serve_session.rojox_config().mirror_roots(),
+                owned_roots,
+            }),
         })
+    }
+
+    fn owned_roots(&self, tree: &RojoTree, root_instance_id: Ref) -> Vec<Ref> {
+        let root_dir = self.serve_session.root_dir();
+        let owned: Vec<PathBuf> = self
+            .serve_session
+            .rojox_config()
+            .owned_paths()
+            .iter()
+            .map(|path| root_dir.join(path))
+            .collect();
+        if owned.is_empty() {
+            return Vec::new();
+        }
+        tree.descendants(root_instance_id)
+            .filter(|instance| match &instance.metadata().instigating_source {
+                Some(InstigatingSource::Path(path)) => owned.iter().any(|dir| dir == path),
+                _ => false,
+            })
+            .map(|instance| instance.id())
+            .collect()
     }
 
     /// Handle WebSocket upgrade for real-time message streaming
@@ -135,6 +171,56 @@ impl ApiService {
         });
 
         response
+    }
+
+    async fn handle_rojox_mirror(&self, request: Request<Body>) -> Response<Body> {
+        let body = body::to_bytes(request.into_body()).await.unwrap();
+        let request: rojox_mirror::MirrorRequest = match deserialize_msgpack(&body) {
+            Ok(request) => request,
+            Err(err) => {
+                return msgpack(
+                    ErrorResponse::bad_request(format!("Invalid body: {}", err)),
+                    StatusCode::BAD_REQUEST,
+                );
+            }
+        };
+        if request.session_id != self.serve_session.session_id() {
+            return msgpack(
+                ErrorResponse::bad_request("Wrong session ID"),
+                StatusCode::BAD_REQUEST,
+            );
+        }
+        let Some(config) = self.serve_session.rojox_config().mirror.as_ref() else {
+            return msgpack(
+                ErrorResponse::bad_request("Mirroring is not configured in rojox.toml"),
+                StatusCode::BAD_REQUEST,
+            );
+        };
+        let Some(path) = rojox_mirror::target_path(
+            self.serve_session.root_dir(),
+            config,
+            &request.root,
+            &request.child,
+        ) else {
+            return msgpack(
+                ErrorResponse::bad_request("That root is not listed in rojox.toml"),
+                StatusCode::BAD_REQUEST,
+            );
+        };
+        let result = match &request.tree {
+            Some(tree) => rojox_mirror::write(&path, tree).map(|_| false),
+            None => rojox_mirror::remove(&path),
+        };
+        match result {
+            Ok(removed) => msgpack_ok(&rojox_mirror::MirrorResponse {
+                path: path.display().to_string(),
+                removed,
+            }),
+            Err(err) => msgpack(
+                ErrorResponse::bad_request(format!("Could not mirror: {}", err)),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+        }
     }
 
     async fn handle_api_write(&self, request: Request<Body>) -> Response<Body> {

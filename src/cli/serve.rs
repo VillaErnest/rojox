@@ -11,7 +11,7 @@ use termcolor::{BufferWriter, Color, ColorChoice, ColorSpec, WriteColor};
 
 use crate::{serve_session::ServeSession, web::LiveServer};
 
-use super::{resolve_path, GlobalOptions};
+use super::{resolve_path, sourcemap, GlobalOptions};
 
 const DEFAULT_BIND_ADDRESS: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 1);
 const DEFAULT_PORT: u16 = 34872;
@@ -39,6 +39,15 @@ pub struct ServeCommand {
     /// validation for binds where it is otherwise off (such as `0.0.0.0`).
     #[clap(long, value_delimiter = ',')]
     pub allowed_hosts: Vec<String>,
+
+    /// Also keep a sourcemap at this path up to date while serving, so a
+    /// separate `sourcemap --watch` process is not needed.
+    #[clap(long)]
+    pub sourcemap: Option<PathBuf>,
+
+    /// Include non-script instances in the served sourcemap.
+    #[clap(long)]
+    pub sourcemap_non_scripts: bool,
 }
 
 impl ServeCommand {
@@ -67,6 +76,20 @@ impl ServeCommand {
             self.allowed_hosts
         };
 
+        let defaults = &session.rojox_config().serve;
+        let sourcemap_path = self.sourcemap.clone().or_else(|| {
+            defaults
+                .sourcemap
+                .as_ref()
+                .map(|path| session.root_dir().join(path))
+        });
+        if let Some(sourcemap_path) = sourcemap_path {
+            let non_scripts = self.sourcemap_non_scripts || defaults.sourcemap_non_scripts;
+            spawn_sourcemap_writer(Arc::clone(&session), sourcemap_path, non_scripts)?;
+        }
+
+        super::switch::remember_serve(port);
+
         let server = LiveServer::new(session);
 
         server.start((ip, port).into(), allowed_hosts, || {
@@ -75,6 +98,45 @@ impl ServeCommand {
 
         Ok(())
     }
+}
+
+fn spawn_sourcemap_writer(
+    session: Arc<ServeSession>,
+    path: PathBuf,
+    include_non_scripts: bool,
+) -> anyhow::Result<()> {
+    let filter = if include_non_scripts {
+        sourcemap::filter_nothing
+    } else {
+        sourcemap::filter_non_scripts
+    };
+    let mut cursor = session.message_queue().cursor();
+    sourcemap::write_sourcemap(&session, Some(&path), filter, false)?;
+
+    std::thread::spawn(move || {
+        let runtime = match tokio::runtime::Runtime::new() {
+            Ok(runtime) => runtime,
+            Err(err) => {
+                log::error!("Could not start the sourcemap writer: {err}");
+                return;
+            }
+        };
+        loop {
+            let receiver = session.message_queue().subscribe(cursor);
+            let (new_cursor, patch_set) = match runtime.block_on(receiver) {
+                Ok(message) => message,
+                Err(_) => break,
+            };
+            cursor = new_cursor;
+            if sourcemap::patch_set_affects_sourcemap(&session, &patch_set, filter) {
+                if let Err(err) = sourcemap::write_sourcemap(&session, Some(&path), filter, false) {
+                    log::error!("Could not update the sourcemap: {err}");
+                }
+            }
+        }
+    });
+
+    Ok(())
 }
 
 fn show_start_message(bind_address: IpAddr, port: u16, color: ColorChoice) -> io::Result<()> {

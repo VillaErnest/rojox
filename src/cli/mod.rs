@@ -1,12 +1,14 @@
 //! Defines Rojo's CLI through clap types.
 
 mod build;
+mod build_scripts;
 mod doc;
 mod fmt_project;
 mod init;
 mod plugin;
 mod serve;
 mod sourcemap;
+mod switch;
 mod syncback;
 mod upload;
 
@@ -17,18 +19,20 @@ use clap::Parser;
 use thiserror::Error;
 
 pub use self::build::BuildCommand;
+pub use self::build_scripts::BuildScriptsCommand;
 pub use self::doc::DocCommand;
 pub use self::fmt_project::FmtProjectCommand;
 pub use self::init::{InitCommand, InitKind};
 pub use self::plugin::{PluginCommand, PluginSubcommand};
 pub use self::serve::ServeCommand;
 pub use self::sourcemap::SourcemapCommand;
+pub use self::switch::SwitchCommand;
 pub use self::syncback::SyncbackCommand;
 pub use self::upload::UploadCommand;
 
 /// Command line options that Rojo accepts, defined using the clap crate.
 #[derive(Debug, Parser)]
-#[clap(name = "Rojo", version, about)]
+#[clap(name = "Rojox", version, about)]
 pub struct Options {
     #[clap(flatten)]
     pub global: GlobalOptions,
@@ -44,8 +48,10 @@ impl Options {
             Subcommand::Init(subcommand) => subcommand.run(),
             Subcommand::Serve(subcommand) => subcommand.run(self.global),
             Subcommand::Build(subcommand) => subcommand.run(),
+            Subcommand::BuildScripts(subcommand) => subcommand.run(),
             Subcommand::Upload(subcommand) => subcommand.run(),
             Subcommand::Sourcemap(subcommand) => subcommand.run(),
+            Subcommand::Switch(subcommand) => subcommand.run(),
             Subcommand::FmtProject(subcommand) => subcommand.run(),
             Subcommand::Doc(subcommand) => subcommand.run(),
             Subcommand::Plugin(subcommand) => subcommand.run(),
@@ -118,8 +124,10 @@ pub enum Subcommand {
     Init(InitCommand),
     Serve(ServeCommand),
     Build(BuildCommand),
+    BuildScripts(BuildScriptsCommand),
     Upload(UploadCommand),
     Sourcemap(SourcemapCommand),
+    Switch(SwitchCommand),
     FmtProject(FmtProjectCommand),
     Doc(DocCommand),
     Plugin(PluginCommand),

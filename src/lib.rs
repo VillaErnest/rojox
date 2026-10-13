@@ -18,6 +18,7 @@ mod path_serializer;
 mod project;
 mod resolution;
 mod rojo_ref;
+mod rojox;
 mod serve_session;
 mod session_id;
 mod snapshot;

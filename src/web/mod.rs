@@ -6,6 +6,7 @@ mod api;
 mod assets;
 pub mod interface;
 mod origin;
+mod rojox_mirror;
 mod ui;
 mod util;
 

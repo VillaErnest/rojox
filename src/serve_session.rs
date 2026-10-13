@@ -47,6 +47,8 @@ pub struct ServeSession {
     #[allow(unused)]
     change_processor: ChangeProcessor,
 
+    rojox: crate::rojox::RojoxConfig,
+
     /// When the serve session was started. Used only for user-facing
     /// diagnostics.
     start_time: Instant,
@@ -136,8 +138,11 @@ impl ServeSession {
             tree_mutation_receiver,
         );
 
+        let rojox = crate::rojox::RojoxConfig::load(root_project.folder_location());
+
         Ok(Self {
             change_processor,
+            rojox,
             start_time,
             session_id,
             root_project,
@@ -210,6 +215,22 @@ impl ServeSession {
 
     pub fn serve_allowed_hosts(&self) -> &[String] {
         &self.root_project.serve_allowed_hosts
+    }
+
+    pub fn rojox_config(&self) -> &crate::rojox::RojoxConfig {
+        &self.rojox
+    }
+
+    pub fn project_file(&self) -> &Path {
+        &self.root_project.file_location
+    }
+
+    pub fn ignored_paths(&self) -> Vec<String> {
+        self.root_project
+            .glob_ignore_paths
+            .iter()
+            .map(|glob| glob.as_str().to_owned())
+            .collect()
     }
 
     pub fn root_dir(&self) -> &Path {
