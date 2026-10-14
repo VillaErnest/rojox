@@ -152,7 +152,11 @@ fn show_start_message(bind_address: IpAddr, port: u16, color: ColorChoice) -> io
         bind_address.to_string()
     };
 
-    writeln!(&mut buffer, "Rojo server listening:")?;
+    writeln!(
+        &mut buffer,
+        "Rojox {} server listening:",
+        env!("CARGO_PKG_VERSION")
+    )?;
 
     write!(&mut buffer, "  Address: ")?;
     buffer.set_color(&green)?;
