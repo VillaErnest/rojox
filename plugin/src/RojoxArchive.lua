@@ -36,24 +36,57 @@ local function editedScripts(instance: Instance, synced: { [Instance]: string })
 	return false
 end
 
+local function newBatch(reason: string): Folder
+	local folder = Instance.new("Folder")
+	folder.Name = DateTime.now():FormatLocalTime("YYYY-MM-DD HH:mm:ss", "en-us") .. " " .. reason
+	folder.Parent = root()
+	return folder
+end
+
+local function copyOf(instance: Instance): Instance?
+	if instance.Parent == nil or not instance.Archivable then
+		return nil
+	end
+	local ok, copy = pcall(instance.Clone, instance)
+	return if ok then copy else nil
+end
+
 function RojoxArchive.store(instances: { Instance }, reason: string): (number, Folder?)
 	local batch: Folder? = nil
 	local stored = 0
 	for _, instance in instances do
-		if instance.Parent == nil or not instance.Archivable then
+		local copy = copyOf(instance)
+		if copy == nil then
 			continue
 		end
-		local ok, copy = pcall(instance.Clone, instance)
-		if not ok or copy == nil then
-			continue
-		end
-		if batch == nil then
-			local folder = Instance.new("Folder")
-			folder.Name = DateTime.now():FormatLocalTime("YYYY-MM-DD HH:mm:ss", "en-us") .. " " .. reason
-			folder.Parent = root()
-			batch = folder
-		end
+		batch = batch or newBatch(reason)
 		copy.Name = instance:GetFullName()
+		copy.Parent = batch
+		stored += 1
+	end
+	return stored, batch
+end
+
+function RojoxArchive.storeSources(
+	entries: { { Instance: Instance, Source: string } },
+	reason: string
+): (number, Folder?)
+	local batch: Folder? = nil
+	local stored = 0
+	for _, entry in entries do
+		local copy = copyOf(entry.Instance)
+		if copy == nil then
+			continue
+		end
+		local ok = pcall(function()
+			(copy :: any).Source = entry.Source
+		end)
+		if not ok then
+			copy:Destroy()
+			continue
+		end
+		batch = batch or newBatch(reason)
+		copy.Name = entry.Instance:GetFullName()
 		copy.Parent = batch
 		stored += 1
 	end

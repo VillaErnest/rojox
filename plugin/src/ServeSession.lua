@@ -3,6 +3,7 @@ local RunService = game:GetService("RunService")
 local ChangeHistoryService = game:GetService("ChangeHistoryService")
 local SerializationService = game:GetService("SerializationService")
 local Selection = game:GetService("Selection")
+local ScriptEditorService = game:GetService("ScriptEditorService")
 
 local Packages = script.Parent.Parent.Packages
 local Log = require(Packages.Log)
@@ -83,7 +84,7 @@ function ServeSession.new(options)
 	local self
 	local function onInstanceChanged(instance, propertyName)
 		if not self.__twoWaySync then
-			if self.__owned ~= nil and propertyName == "Source" then
+			if self.__owned ~= nil and propertyName == "Source" and not self:__matchesSynced(instance) then
 				self.__owned:queue(instance)
 			end
 			return
@@ -130,6 +131,8 @@ function ServeSession.new(options)
 		__serverInfo = nil,
 		__mirror = nil,
 		__owned = nil,
+		__keptOnConnect = {},
+		__ownedSettingListener = nil,
 		__history = {},
 		__initialSyncDone = false,
 	}
@@ -202,17 +205,121 @@ end
 
 function ServeSession:__startOwned(serverInfo)
 	local rojoxInfo = serverInfo.rojox
-	if not Settings:get("studioOwned") or rojoxInfo == nil or rojoxInfo.ownedRoots == nil then
+	if self.__ownedSettingListener == nil then
+		self.__ownedSettingListener = Settings:onChanged("studioOwned", function(enabled)
+			if self.__status ~= Status.Connected then
+				return
+			end
+			if enabled then
+				self:__startOwned(self.__serverInfo)
+			elseif self.__owned ~= nil then
+				self.__owned:flush()
+				self.__owned:stop()
+				self.__owned = nil
+				Log.info("[Rojox] Balance Mode off: owned folders sync from disk again")
+			end
+		end)
+	end
+	if self.__owned ~= nil or not Settings:get("studioOwned") then
 		return
 	end
-	if #rojoxInfo.ownedRoots == 0 then
+	if rojoxInfo == nil or rojoxInfo.ownedRoots == nil or #rojoxInfo.ownedRoots == 0 then
 		return
 	end
 	self.__owned = RojoxOwned.new(self.__instanceMap, rojoxInfo.ownedRoots, function(instance)
+		if self:__matchesSynced(instance) then
+			return
+		end
 		self.__changeBatcher:add(instance, "Source")
 		self:__recordSource(instance)
 	end)
 	Log.info("[Rojox] Studio owns {} folder(s): their script edits are written to disk", #rojoxInfo.ownedRoots)
+	for _, instance in self.__keptOnConnect do
+		if instance.Parent ~= nil then
+			self.__changeBatcher:add(instance, "Source")
+		end
+	end
+	table.clear(self.__keptOnConnect)
+end
+
+local function editorSource(instance: Instance): string?
+	local ok, source = pcall(ScriptEditorService.GetEditorSource, ScriptEditorService, instance)
+	return if ok then source else nil
+end
+
+local function sourceText(value): string?
+	if typeof(value) == "string" then
+		return value
+	end
+	if typeof(value) == "table" then
+		local _, inner = next(value)
+		if typeof(inner) == "string" then
+			return inner
+		end
+	end
+	return nil
+end
+
+function ServeSession:__keepOwnedOnConnect(patch, serverInfo)
+	local rojoxInfo = serverInfo.rojox
+	if not Settings:get("studioOwned") or not Settings:get("ownedStudioWinsOnConnect") then
+		return
+	end
+	if rojoxInfo == nil or rojoxInfo.ownedRoots == nil or #rojoxInfo.ownedRoots == 0 then
+		return
+	end
+	local owned = RojoxOwned.new(self.__instanceMap, rojoxInfo.ownedRoots, function() end)
+	local diskVersions = {}
+	for index = #patch.updated, 1, -1 do
+		local update = patch.updated[index]
+		local changed = update.changedProperties
+		local instance = self.__instanceMap.fromIds[update.id]
+		if changed == nil or changed.Source == nil or instance == nil then
+			continue
+		end
+		if not instance:IsA("LuaSourceContainer") or not owned:isOwned(instance) then
+			continue
+		end
+		local diskSource = sourceText(changed.Source)
+		if diskSource ~= nil then
+			table.insert(diskVersions, { Instance = instance, Source = diskSource })
+		end
+		table.insert(self.__keptOnConnect, instance)
+		changed.Source = nil
+		if next(changed) == nil and update.changedName == nil and update.changedClassName == nil then
+			table.remove(patch.updated, index)
+		end
+	end
+	if #self.__keptOnConnect > 0 then
+		RojoxArchive.storeSources(diskVersions, "disk versions replaced by Studio on connect")
+		Log.warn(
+			"[Rojox] Kept Studio's version of {} owned script(s) on connect and wrote them to disk; the disk versions are in ServerStorage.{}",
+			#self.__keptOnConnect,
+			RojoxArchive.FolderName
+		)
+	end
+end
+
+function ServeSession:getOwnedNames(): { string }
+	local rojoxInfo = self.__serverInfo and self.__serverInfo.rojox
+	local names = {}
+	if rojoxInfo == nil or rojoxInfo.ownedRoots == nil then
+		return names
+	end
+	for _, id in rojoxInfo.ownedRoots do
+		local instance = self.__instanceMap.fromIds[id]
+		if instance ~= nil then
+			table.insert(names, instance.Name)
+		end
+	end
+	return names
+end
+
+function ServeSession:__matchesSynced(instance)
+	local ok, source = pcall(function()
+		return instance.Source
+	end)
+	return ok and self.__syncedSource[instance] ~= nil and self.__syncedSource[instance] == source
 end
 
 function ServeSession:__keepOwnedEdits(patch)
@@ -226,14 +333,13 @@ function ServeSession:__keepOwnedEdits(patch)
 		if changed == nil or changed.Source == nil or instance == nil or not owned:isOwned(instance) then
 			continue
 		end
-		local ok, source = pcall(function()
-			return instance.Source
-		end)
-		local edited = ok and self.__syncedSource[instance] ~= nil and source ~= self.__syncedSource[instance]
-		if owned:isPending(instance) or edited then
+		if owned:isPending(instance) then
 			changed.Source = nil
 			Log.warn("[Rojox] Kept the Studio edit of {}; it will be written to disk", instance:GetFullName())
 			owned:queue(instance)
+		elseif sourceText(changed.Source) == editorSource(instance) then
+			changed.Source = nil
+			self:__recordSource(instance)
 		end
 	end
 end
@@ -763,6 +869,8 @@ function ServeSession:__initialSync(serverInfo)
 
 		if not success then
 			Log.error("Could not compute a diff to catch up to the Rojo server: {:#?}", catchUpPatch)
+		else
+			self:__keepOwnedOnConnect(catchUpPatch, serverInfo)
 		end
 
 		for _, update in catchUpPatch.updated do
@@ -841,6 +949,10 @@ function ServeSession:__stopInternal(err)
 	if self.__owned ~= nil then
 		self.__owned:stop()
 		self.__owned = nil
+	end
+	if self.__ownedSettingListener ~= nil then
+		self.__ownedSettingListener()
+		self.__ownedSettingListener = nil
 	end
 	self:__setStatus(Status.Disconnected, err)
 	self.__apiContext:disconnect()

@@ -206,10 +206,19 @@ end
 
 local function ConnectionDetails(props)
 	local hasProjectFile = props.projectFile ~= nil and props.projectFile ~= ""
+	local hasOwned = props.ownedFolders ~= nil and props.ownedFolders ~= ""
 	return Theme.with(function(theme)
+		local lineGap = 6
+		local height = 28 + theme.TextSize.Large + lineGap + theme.TextSize.Medium
+		if hasProjectFile then
+			height += lineGap + theme.TextSize.Medium
+		end
+		if hasOwned then
+			height += lineGap + theme.TextSize.Small
+		end
 		return e(BorderedContainer, {
 			transparency = props.transparency,
-			size = UDim2.new(1, 0, 0, if hasProjectFile then 88 else 70),
+			size = UDim2.new(1, 0, 0, height),
 			layoutOrder = props.layoutOrder,
 		}, {
 			TextContainer = e("Frame", {
@@ -259,6 +268,23 @@ local function ConnectionDetails(props)
 						Size = UDim2.new(1, 0, 0, theme.TextSize.Medium),
 
 						LayoutOrder = 3,
+						BackgroundTransparency = 1,
+					})
+					else nil,
+
+				OwnedFolders = if hasOwned
+					then e("TextLabel", {
+						Text = props.ownedFolders,
+						FontFace = theme.Font.Main,
+						TextSize = theme.TextSize.Small,
+						TextColor3 = theme.SubTextColor,
+						TextTransparency = props.transparency,
+						TextXAlignment = Enum.TextXAlignment.Left,
+						TextTruncate = Enum.TextTruncate.AtEnd,
+
+						Size = UDim2.new(1, 0, 0, theme.TextSize.Small),
+
+						LayoutOrder = 4,
 						BackgroundTransparency = 1,
 					})
 					else nil,
@@ -457,6 +483,7 @@ function ConnectedPage:render()
 				projectName = self.state.projectName,
 				address = self.state.address,
 				projectFile = self.state.projectFile,
+				ownedFolders = self.state.ownedFolders,
 				transparency = self.props.transparency,
 				layoutOrder = 2,
 
@@ -644,6 +671,7 @@ function ConnectedPage.getDerivedStateFromProps(props)
 		projectName = props.projectName,
 		address = props.address,
 		projectFile = props.projectFile,
+		ownedFolders = props.ownedFolders,
 	}
 end
 

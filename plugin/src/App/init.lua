@@ -138,7 +138,21 @@ function App:init()
 		},
 		notifications = {},
 		toolbarIcon = Assets.Images.PluginButton,
+		balanceMode = Settings:get("studioOwned"),
 	})
+
+	self.disconnectBalanceModeChanged = Settings:onChanged("studioOwned", function(enabled)
+		local folders = self:ownedFoldersText()
+		self:setState({
+			balanceMode = enabled,
+			ownedFolders = folders,
+		})
+		self:addNotification({
+			text = if enabled
+				then "Balance Mode on: Studio edits to the owned folders are written to disk."
+				else "Balance Mode off: the owned folders sync from disk, so VS Code edits win.",
+		})
+	end)
 
 	if RunService:IsEdit() then
 		self:checkForUpdates()
@@ -185,6 +199,25 @@ function App:init()
 	end)
 end
 
+function App:ownedFoldersText(): string
+	local session = self.serveSession
+	if session == nil or session:getStatus() ~= ServeSession.Status.Connected then
+		return ""
+	end
+	local names = session:getOwnedNames()
+	if #names == 0 then
+		return ""
+	end
+	local folders = table.concat(names, ", ")
+	return if Settings:get("studioOwned")
+		then "Balance Mode: Studio owns " .. folders
+		else "Balance Mode off: " .. folders .. " sync from disk"
+end
+
+function App:toggleBalanceMode()
+	Settings:set("studioOwned", not Settings:get("studioOwned"))
+end
+
 function App:willUnmount()
 	self:endSession()
 
@@ -193,6 +226,7 @@ function App:willUnmount()
 
 	self.disconnectUpdatesCheckChanged()
 	self.disconnectPrereleasesCheckChanged()
+	self.disconnectBalanceModeChanged()
 	if self.disconnectSyncReminderPollingChanged then
 		self.disconnectSyncReminderPollingChanged()
 	end
@@ -757,10 +791,12 @@ function App:startSession()
 				end
 			end
 			self:setState({
+				balanceMode = Settings:get("studioOwned"),
 				appStatus = AppStatus.Connected,
 				projectName = details,
 				address = address,
 				projectFile = projectFile,
+				ownedFolders = self:ownedFoldersText(),
 				toolbarIcon = Assets.Images.PluginButtonConnected,
 			})
 			self:addNotification({
@@ -1191,6 +1227,7 @@ function App:render()
 						projectName = self.state.projectName,
 						address = self.state.address,
 						projectFile = self.state.projectFile,
+						ownedFolders = self.state.ownedFolders,
 						patchTree = self.state.patchTree,
 						patchData = self.state.patchData,
 						serveSession = self.serveSession,
@@ -1340,6 +1377,17 @@ function App:render()
 				end,
 			}),
 
+			balanceModeAction = e(StudioPluginAction, {
+				name = "RojoxToggleBalanceMode",
+				title = "Rojox: Toggle Balance Mode",
+				description = "Switches the owned folders between Studio owning them and syncing from disk",
+				icon = Assets.Images.PluginButton,
+				bindable = true,
+				onTriggered = function()
+					self:toggleBalanceMode()
+				end,
+			}),
+
 			disconnectAction = e(StudioPluginAction, {
 				name = "RojoxDisconnect",
 				title = "Rojox: Disconnect",
@@ -1368,6 +1416,16 @@ function App:render()
 								guiEnabled = not state.guiEnabled,
 							}
 						end)
+					end,
+				}),
+				balanceMode = e(StudioToggleButton, {
+					name = "Balance Mode",
+					tooltip = "On: Studio owns the owned folders (Configs, Data), so edits made in Studio are written to disk. Off: they sync from disk, so VS Code edits win.",
+					icon = Assets.Images.Icons.Reset,
+					active = self.state.balanceMode,
+					enabled = true,
+					onClick = function()
+						self:toggleBalanceMode()
 					end,
 				}),
 			}),

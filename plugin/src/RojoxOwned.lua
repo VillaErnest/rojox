@@ -60,6 +60,17 @@ function RojoxOwned:queue(instance: Instance)
 	end)
 end
 
+function RojoxOwned:flush()
+	local pending = self.__pending
+	self.__pending = {}
+	self.__generation += 1
+	for instance in pending do
+		if instance.Parent ~= nil and self.__instanceMap.fromInstances[instance] ~= nil then
+			self.__send(instance)
+		end
+	end
+end
+
 function RojoxOwned:stop()
 	table.clear(self.__pending)
 	self.__generation += 1

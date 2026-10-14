@@ -32,6 +32,7 @@ local defaultSettings = {
 	autoConnect = true,
 	mirror = true,
 	studioOwned = true,
+	ownedStudioWinsOnConnect = true,
 	knownPlaces = {},
 	playSounds = true,
 	typecheckingEnabled = false,

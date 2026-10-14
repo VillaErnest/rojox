@@ -257,8 +257,16 @@ function SettingsPage:render()
 
 			StudioOwned = e(Setting, {
 				id = "studioOwned",
-				name = "Studio-Owned Scripts",
+				name = "Balance Mode (Studio-Owned Scripts)",
 				description = "Write edits to scripts in the [owned] paths of rojox.toml back to disk, and keep them over disk changes",
+				transparency = self.props.transparency,
+				layoutOrder = layoutIncrement(),
+			}),
+
+			OwnedStudioWinsOnConnect = e(Setting, {
+				id = "ownedStudioWinsOnConnect",
+				name = "Studio Wins On Connect",
+				description = "When connecting, keep Studio's version of an owned script that differs from disk and write it to disk. Off: disk wins, so VS Code edits made while disconnected reach Studio. The losing version is saved in ServerStorage.RojoxArchive either way",
 				transparency = self.props.transparency,
 				layoutOrder = layoutIncrement(),
 			}),
