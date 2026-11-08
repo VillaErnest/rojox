@@ -36,7 +36,7 @@ local function editedScripts(instance: Instance, synced: { [Instance]: string })
 	return false
 end
 
-local function newBatch(reason: string): Folder
+function RojoxArchive.newBatch(reason: string): Folder
 	local folder = Instance.new("Folder")
 	folder.Name = DateTime.now():FormatLocalTime("YYYY-MM-DD HH:mm:ss", "en-us") .. " " .. reason
 	folder.Parent = root()
@@ -59,7 +59,7 @@ function RojoxArchive.store(instances: { Instance }, reason: string): (number, F
 		if copy == nil then
 			continue
 		end
-		batch = batch or newBatch(reason)
+		batch = batch or RojoxArchive.newBatch(reason)
 		copy.Name = instance:GetFullName()
 		copy.Parent = batch
 		stored += 1
@@ -85,12 +85,32 @@ function RojoxArchive.storeSources(
 			copy:Destroy()
 			continue
 		end
-		batch = batch or newBatch(reason)
+		batch = batch or RojoxArchive.newBatch(reason)
 		copy.Name = entry.Instance:GetFullName()
 		copy.Parent = batch
 		stored += 1
 	end
 	return stored, batch
+end
+
+function RojoxArchive.storeTexts(entries: { { Name: string, Source: string } }, reason: string): Folder?
+	if #entries == 0 then
+		return nil
+	end
+	local batch = RojoxArchive.newBatch(reason)
+	for _, entry in entries do
+		local copy = Instance.new("ModuleScript")
+		copy.Name = entry.Name
+		local ok = pcall(function()
+			(copy :: any).Source = entry.Source
+		end)
+		if ok then
+			copy.Parent = batch
+		else
+			copy:Destroy()
+		end
+	end
+	return batch
 end
 
 function RojoxArchive.withStudioEdits(instances: { Instance }, synced: { [Instance]: string }): { Instance }

@@ -292,6 +292,16 @@ function ApiContext:mirror(root, child, tree)
 	return Http.post(url, body):andThen(rejectFailedRequests):andThen(Http.Response.msgpack)
 end
 
+function ApiContext:port(entries)
+	local url = ("%s/api/rojox/port"):format(self.__baseUrl)
+	local body = Http.msgpackEncode({
+		sessionId = self.__sessionId,
+		entries = entries,
+	})
+
+	return Http.post(url, body):andThen(rejectFailedRequests):andThen(Http.Response.msgpack)
+end
+
 function ApiContext:ping()
 	local url = ("%s/api/rojo"):format(self.__baseUrl)
 

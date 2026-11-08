@@ -22,13 +22,16 @@ use crate::{
             WriteRequest, WriteResponse, PROTOCOL_VERSION, SERVER_VERSION,
         },
         origin::canonical,
-        rojox_mirror,
+        rojox_mirror, rojox_port,
         util::{deserialize_msgpack, msgpack, msgpack_ok, serialize_msgpack},
     },
     web_api::{
         InstanceUpdate, RefPatchRequest, RefPatchResponse, SerializeRequest, SerializeResponse,
     },
 };
+
+const PORT_SETTLE_POLLS: u32 = 50;
+const PORT_SETTLE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
 
 pub async fn call(
     serve_session: Arc<ServeSession>,
@@ -62,6 +65,7 @@ pub async fn call(
         }
         (&Method::POST, "/api/write") => service.handle_api_write(request).await,
         (&Method::POST, "/api/rojox/mirror") => service.handle_rojox_mirror(request).await,
+        (&Method::POST, "/api/rojox/port") => service.handle_rojox_port(request).await,
 
         (_method, path) => msgpack(
             ErrorResponse::not_found(format!("Route not found: {}", path)),
@@ -110,6 +114,7 @@ impl ApiService {
                 ignored_paths: self.serve_session.ignored_paths(),
                 mirror_roots: self.serve_session.rojox_config().mirror_roots(),
                 owned_roots,
+                port: true,
             }),
         })
     }
@@ -171,6 +176,65 @@ impl ApiService {
         });
 
         response
+    }
+
+    async fn handle_rojox_port(&self, request: Request<Body>) -> Response<Body> {
+        let body = body::to_bytes(request.into_body()).await.unwrap();
+        let request: rojox_port::PortRequest = match deserialize_msgpack(&body) {
+            Ok(request) => request,
+            Err(err) => {
+                return msgpack(
+                    ErrorResponse::bad_request(format!("Invalid body: {}", err)),
+                    StatusCode::BAD_REQUEST,
+                );
+            }
+        };
+        if request.session_id != self.serve_session.session_id() {
+            return msgpack(
+                ErrorResponse::bad_request("Wrong session ID"),
+                StatusCode::BAD_REQUEST,
+            );
+        }
+        let root_dir = self.serve_session.root_dir().to_path_buf();
+        let mut planned: Vec<rojox_port::Planned> = {
+            let tree = self.serve_session.tree();
+            request
+                .entries
+                .iter()
+                .map(|entry| rojox_port::plan(&tree, &root_dir, entry))
+                .collect()
+        };
+        for entry in &mut planned {
+            rojox_port::apply(entry);
+            if let (Some(kind), Some(file), None) =
+                (&entry.result.kind, &entry.result.file, &entry.result.error)
+            {
+                log::info!("RojoPortFormat: {:?} {}", kind, file);
+            }
+        }
+
+        let mut settled = false;
+        for _ in 0..PORT_SETTLE_POLLS {
+            {
+                let tree = self.serve_session.tree();
+                settled = planned.iter().all(|entry| match &entry.expectation {
+                    Some(expectation) => rojox_port::met(&tree, expectation),
+                    None => true,
+                });
+            }
+            if settled {
+                break;
+            }
+            tokio::time::sleep(PORT_SETTLE_INTERVAL).await;
+        }
+        if !settled {
+            log::warn!("RojoPortFormat: the project did not pick up every written file in time");
+        }
+
+        msgpack_ok(&rojox_port::PortResponse {
+            results: planned.into_iter().map(|entry| entry.result).collect(),
+            settled,
+        })
     }
 
     async fn handle_rojox_mirror(&self, request: Request<Body>) -> Response<Body> {

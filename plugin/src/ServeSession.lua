@@ -24,6 +24,7 @@ local DeletionGuard = require(script.Parent.DeletionGuard)
 local RojoxArchive = require(script.Parent.RojoxArchive)
 local RojoxMirror = require(script.Parent.RojoxMirror)
 local RojoxOwned = require(script.Parent.RojoxOwned)
+local RojoxPortFormat = require(script.Parent.RojoxPortFormat)
 
 local Status = strict("Session.Status", {
 	NotStarted = "NotStarted",
@@ -64,6 +65,7 @@ local HEARTBEAT_SECONDS = 5
 local HEARTBEAT_TIMEOUT = 4
 local HEARTBEAT_MISSES = 2
 local LOST_PREFIX = "Rojox lost the sync connection: "
+local PORT_PREFIX = "RojoPortFormat stopped the sync: "
 local HISTORY_LIMIT = 50
 
 local ServeSession = {}
@@ -71,6 +73,7 @@ ServeSession.__index = ServeSession
 
 ServeSession.Status = Status
 ServeSession.LostPrefix = LOST_PREFIX
+ServeSession.PortPrefix = PORT_PREFIX
 
 local validateServeOptions = t.strictInterface({
 	apiContext = t.table,
@@ -126,6 +129,7 @@ function ServeSession.new(options)
 		__updateLoadingText = function() end,
 		__heldRemovalsCallback = nil,
 		__overwriteCallback = nil,
+		__portCallback = nil,
 		__syncedSource = setmetatable({}, { __mode = "k" }),
 		__rootInstanceId = nil,
 		__serverInfo = nil,
@@ -846,9 +850,70 @@ function ServeSession:__applyPatch(patch)
 	end
 end
 
+function ServeSession:setPortCallback(callback)
+	self.__portCallback = callback
+end
+
+function ServeSession:__portStudioWork(serverInfo)
+	local entries, fileError = RojoxPortFormat.collect()
+	if fileError ~= nil then
+		return Promise.reject(
+			PORT_PREFIX .. string.format("ServerStorage.%s could not be read: %s", RojoxPortFormat.Name, fileError)
+		)
+	end
+	if #entries == 0 then
+		return Promise.resolve()
+	end
+	if serverInfo.rojox == nil or serverInfo.rojox.port ~= true then
+		return Promise.reject(
+			PORT_PREFIX
+				.. string.format(
+					"ServerStorage.%s lists %d script(s), but this server cannot write them to disk. Serve with rojox.",
+					RojoxPortFormat.Name,
+					#entries
+				)
+		)
+	end
+	self:setLoadingText(string.format("Writing %d RojoPortFormat script(s) to disk...", #entries))
+	return self.__apiContext:port(RojoxPortFormat.request(entries)):andThen(function(body)
+		local ported, errors = RojoxPortFormat.settle(entries, body.results)
+		for _, message in errors do
+			Log.warn("[Rojox] RojoPortFormat: {}", message)
+		end
+		if #errors > 0 then
+			return Promise.reject(
+				PORT_PREFIX
+					.. string.format(
+						"%d path%s in ServerStorage.%s could not be written (see its Errors attribute). The other paths were written; Studio was not synced.",
+						#errors,
+						if #errors == 1 then "" else "s",
+						RojoxPortFormat.Name
+					)
+			)
+		end
+		if not body.settled then
+			return Promise.reject(
+				PORT_PREFIX
+					.. "the scripts were written to disk but the server did not pick them up in time. Reconnect."
+			)
+		end
+		Log.info("[Rojox] RojoPortFormat: wrote {} Studio script(s) to disk before syncing", ported)
+		if self.__portCallback then
+			self.__portCallback(ported)
+		end
+		return nil
+	end)
+end
+
 function ServeSession:__initialSync(serverInfo)
 	self.__rootInstanceId = serverInfo.rootInstanceId
 	self.__serverInfo = serverInfo
+	return self:__portStudioWork(serverInfo):andThen(function()
+		return self:__initialSyncFromServer(serverInfo)
+	end)
+end
+
+function ServeSession:__initialSyncFromServer(serverInfo)
 	return self.__apiContext:read({ serverInfo.rootInstanceId }):andThen(function(readResponseBody)
 		-- Tell the API Context that we're up-to-date with the version of
 		-- the tree defined in this response.

@@ -11,6 +11,7 @@ rojox:
   ignoredPaths: []
   mirrorRoots: []
   ownedRoots: []
+  port: true
   projectFile: default.project.json
   version: 7.7.1
 rootInstanceId: id-2

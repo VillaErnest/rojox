@@ -818,6 +818,9 @@ function App:startSession()
 			-- disconnection was from an error.
 			if details ~= nil then
 				Log.warn("Disconnected from an error: {}", details)
+				if string.find(tostring(details), ServeSession.PortPrefix, 1, true) ~= nil then
+					self.autoConnectSkippedSession = serveSession.__apiContext.__sessionId
+				end
 				if
 					string.find(tostring(details), ServeSession.LostPrefix, 1, true) ~= nil
 					and Settings:get("reconnectOnLoss")
@@ -954,6 +957,17 @@ function App:startSession()
 		})
 
 		return self.confirmationEvent:Wait()
+	end)
+
+	serveSession:setPortCallback(function(ported)
+		self:addNotification({
+			text = string.format(
+				"Rojox wrote %d script%s from ServerStorage.RojoPortFormat to disk before syncing. The list is in ServerStorage.RojoxArchive.",
+				ported,
+				if ported == 1 then "" else "s"
+			),
+			timeout = 15,
+		})
 	end)
 
 	serveSession:setOverwriteCallback(function(edited, batch)

@@ -179,6 +179,8 @@ pub struct RojoxInfo {
     pub mirror_roots: Vec<String>,
     #[serde(default)]
     pub owned_roots: Vec<Ref>,
+    #[serde(default)]
+    pub port: bool,
 }
 
 /// Response body from /api/read/{id}
