@@ -20,6 +20,9 @@ function SoundPlayer.new(settings)
 end
 
 function SoundPlayer:play(soundId)
+	if not soundId or soundId == "" then
+		return
+	end
 	if self.settings and self.settings:get("playSounds") == false then
 		return
 	end
