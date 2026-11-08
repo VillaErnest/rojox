@@ -22,6 +22,8 @@ pub struct ServeDefaults {
     pub sourcemap: Option<String>,
     #[serde(default)]
     pub sourcemap_non_scripts: bool,
+    #[serde(default)]
+    pub place_ids: Vec<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

@@ -139,6 +139,13 @@ impl ServeSession {
         );
 
         let rojox = crate::rojox::RojoxConfig::load(root_project.folder_location());
+        let mut root_project = root_project;
+        if !rojox.serve.place_ids.is_empty() {
+            root_project
+                .serve_place_ids
+                .get_or_insert_with(HashSet::new)
+                .extend(rojox.serve.place_ids.iter().copied());
+        }
 
         Ok(Self {
             change_processor,
