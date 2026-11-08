@@ -26,6 +26,7 @@ local PatchTree = require(Plugin.PatchTree)
 local preloadAssets = require(Plugin.preloadAssets)
 local soundPlayer = require(Plugin.soundPlayer)
 local ignorePlaceIds = require(Plugin.ignorePlaceIds)
+local RojoxSignal = require(Plugin.RojoxSignal)
 local timeUtil = require(Plugin.timeUtil)
 local Theme = require(script.Theme)
 
@@ -154,6 +155,34 @@ function App:init()
 		})
 	end)
 
+	self.stopSignal = RojoxSignal.start({
+		connect = function(request)
+			return self:connectFromSignal(request)
+		end,
+		disconnect = function()
+			self:endSession()
+			return self:signalStatus()
+		end,
+		target = function(request)
+			local host, port = self:signalAddress(request)
+			self.setHost(host)
+			self.setPort(port)
+			self:setPriorSyncInfo(host, port, self:getPriorSyncInfo().projectName)
+			local status = self:signalStatus()
+			status.target = `{host}:{port}`
+			return status
+		end,
+		status = function()
+			return self:signalStatus()
+		end,
+		accept = function()
+			return self:answerConfirmation("Accept")
+		end,
+		abort = function()
+			return self:answerConfirmation("Abort")
+		end,
+	})
+
 	if RunService:IsEdit() then
 		self:checkForUpdates()
 
@@ -219,6 +248,7 @@ function App:toggleBalanceMode()
 end
 
 function App:willUnmount()
+	self.stopSignal()
 	self:endSession()
 
 	self.waypointConnection:Disconnect()
@@ -452,14 +482,105 @@ function App:findActiveServer()
 	end)
 end
 
-function App:isAutoConnectTarget(serverInfo): boolean
+function App:isListedPlace(serverInfo): boolean
 	if game.PlaceId == 0 or serverInfo == nil or serverInfo.expectedPlaceIds == nil then
 		return false
 	end
-	if serverInfo.sessionId ~= nil and serverInfo.sessionId == self.autoConnectSkippedSession then
+	return table.find(serverInfo.expectedPlaceIds, game.PlaceId) ~= nil
+end
+
+function App:isAutoConnectTarget(serverInfo): boolean
+	if serverInfo ~= nil and serverInfo.sessionId ~= nil and serverInfo.sessionId == self.autoConnectSkippedSession then
 		return false
 	end
-	return table.find(serverInfo.expectedPlaceIds, game.PlaceId) ~= nil
+	return self:isListedPlace(serverInfo)
+end
+
+function App:signalStatus()
+	local session = self.serveSession
+	local connected = session ~= nil and session:getStatus() == ServeSession.Status.Connected
+	if connected then
+		local serverInfo = session:getServerInfo()
+		return {
+			ok = true,
+			status = AppStatus.Connected,
+			project = serverInfo and serverInfo.projectName,
+			address = string.gsub(session.__apiContext.__baseUrl, "^https?://", ""),
+		}
+	end
+	local appStatus = if session ~= nil then self.state.appStatus else AppStatus.NotConnected
+	if self.state.appStatus == AppStatus.Error then
+		appStatus = AppStatus.Error
+	end
+	return {
+		ok = false,
+		status = appStatus,
+		error = if appStatus == AppStatus.Error then self.state.errorMessage else nil,
+	}
+end
+
+function App:answerConfirmation(choice: string)
+	if self.state.appStatus ~= AppStatus.Confirming then
+		return { ok = false, error = "Nothing is waiting for confirmation", status = self.state.appStatus }
+	end
+	local data = self.state.confirmData or {}
+	if choice == "Accept" and data.guarded then
+		return { ok = false, error = "This sync deletes instances; the deletion guard needs a person in Studio" }
+	end
+	if choice == "Accept" and data.strangePlace then
+		return { ok = false, error = "This project was only synced to other places; a person needs to check this one" }
+	end
+	local project = if data.serverInfo then data.serverInfo.projectName else nil
+	self.confirmationBindable:Fire(choice)
+	return { ok = true, answered = choice, project = project }
+end
+
+function App:signalAddress(request): (string, string)
+	local host = if type(request.host) == "string" and #request.host > 0 then request.host else Config.defaultHost
+	local port = if request.port ~= nil then tostring(request.port) else Config.defaultPort
+	return host, port
+end
+
+function App:connectFromSignal(request)
+	local host, port = self:signalAddress(request)
+	local baseUrl = if string.find(host, "^https?://")
+		then string.format("%s:%s", host, port)
+		else string.format("http://%s:%s", host, port)
+
+	local session = self.serveSession
+	if
+		session ~= nil
+		and session:getStatus() == ServeSession.Status.Connected
+		and session.__apiContext.__baseUrl == baseUrl
+	then
+		return self:signalStatus()
+	end
+
+	self:endSession()
+	self.setHost(host)
+	self.setPort(port)
+	self:addNotification({
+		text = `Connecting to {host}:{port} on request...`,
+	})
+
+	self.signalledConnect = true
+	self:startSession()
+
+	local timeout = if type(request.timeout) == "number" then request.timeout else 30
+	local deadline = os.clock() + timeout
+	while os.clock() < deadline do
+		local current = self.serveSession
+		if current ~= nil and current:getStatus() == ServeSession.Status.Connected then
+			break
+		end
+		if current == nil or self.state.appStatus == AppStatus.Confirming then
+			break
+		end
+		task.wait(0.25)
+	end
+	self.signalledConnect = false
+
+	return self:signalStatus()
 end
 
 function App:startAutoConnect()
@@ -874,6 +995,10 @@ function App:startSession()
 			Log.trace("Accepting patch without confirmation because auto connect matched this place")
 			return "Accept"
 		end
+		if self.signalledConnect and not guarded and not strangePlace and self:isListedPlace(serverInfo) then
+			Log.trace("Accepting patch without confirmation because a signal asked to connect to this place")
+			return "Accept"
+		end
 		local confirmationBehavior = if guarded or strangePlace then "Guarded" else Settings:get("confirmationBehavior")
 		if confirmationBehavior == "Initial" then
 			-- Only confirm if we haven't synced this project yet this session
@@ -935,6 +1060,7 @@ function App:startSession()
 			confirmData = {
 				serverInfo = serverInfo,
 				guarded = guarded,
+				strangePlace = strangePlace,
 			},
 			toolbarIcon = Assets.Images.PluginButton,
 		})
