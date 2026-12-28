@@ -88,11 +88,10 @@ impl ServeCommand {
             spawn_sourcemap_writer(Arc::clone(&session), sourcemap_path, non_scripts)?;
         }
 
-        super::switch::remember_serve(port);
-
         let server = LiveServer::new(session);
 
         server.start((ip, port).into(), allowed_hosts, || {
+            super::switch::remember_serve(port);
             let _ = show_start_message(ip, port, global.color.into());
         })?;
 
