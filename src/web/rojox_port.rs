@@ -89,6 +89,13 @@ fn is_script(class_name: &str) -> bool {
     matches!(class_name, "Script" | "LocalScript" | "ModuleScript")
 }
 
+fn is_script_file(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|extension| extension.to_str()),
+        Some("luau") | Some("lua")
+    )
+}
+
 fn script_file(tree: &RojoTree, id: Ref) -> Result<PathBuf, String> {
     let instance = tree.get_instance(id).ok_or("it is not in the project")?;
     let metadata = instance.metadata();
@@ -102,14 +109,15 @@ fn script_file(tree: &RojoTree, id: Ref) -> Result<PathBuf, String> {
                         .file_name()
                         .map(|name| name.to_string_lossy().starts_with("init."))
                         .unwrap_or(false)
-                    && matches!(
-                        candidate.extension().and_then(|ext| ext.to_str()),
-                        Some("luau") | Some("lua")
-                    )
+                    && is_script_file(candidate)
             })
             .cloned()
             .ok_or_else(|| format!("its folder {} has no init script", path.display())),
-        Some(InstigatingSource::Path(path)) => Ok(path.clone()),
+        Some(InstigatingSource::Path(path)) if is_script_file(path) => Ok(path.clone()),
+        Some(InstigatingSource::Path(path)) => Err(format!(
+            "its file {} is not a .luau or .lua script file",
+            path.display()
+        )),
         Some(InstigatingSource::ProjectNode { .. }) => {
             Err("it is defined in the project file, not in a script file".to_owned())
         }
@@ -374,5 +382,104 @@ pub fn met(tree: &RojoTree, expectation: &Expectation) -> bool {
             .map(|current| &current == source)
             .unwrap_or(false),
         Expectation::Gone(path) => find(tree, path).is_none(),
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use memofs::{StdBackend, Vfs};
+
+    use crate::serve_session::ServeSession;
+
+    const PROJECT_FILE: &str = r#"{ "name": "port", "tree": { "$path": "src" } }"#;
+
+    fn serve(files: &[(&str, &str)]) -> (tempfile::TempDir, ServeSession) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+
+        fs::create_dir(root.join("src")).unwrap();
+        fs::write(root.join("default.project.json"), PROJECT_FILE).unwrap();
+        for (name, contents) in files {
+            fs::write(root.join("src").join(name), contents).unwrap();
+        }
+
+        let vfs = Vfs::new(StdBackend::new().unwrap());
+        let session = ServeSession::new(vfs, &root).unwrap();
+
+        (dir, session)
+    }
+
+    fn entry(name: &str, source: Option<&str>) -> PortEntry {
+        PortEntry {
+            path: vec![name.to_owned()],
+            class_name: None,
+            source: source.map(str::to_owned),
+        }
+    }
+
+    fn plan_entry(session: &ServeSession, entry: &PortEntry) -> Planned {
+        let tree = session.tree();
+
+        plan(&tree, session.root_dir(), entry)
+    }
+
+    #[test]
+    fn edit_plans_a_write_to_a_script_file() {
+        let (_dir, session) = serve(&[("Module.luau", "return 1")]);
+
+        let planned = plan_entry(&session, &entry("Module", Some("return 2")));
+
+        assert_eq!(planned.result.kind, Some(PortKind::Edited));
+        let (file, contents) = planned.write.unwrap();
+        assert!(file.ends_with("src/Module.luau"));
+        assert_eq!(contents.as_deref(), Some("return 2"));
+    }
+
+    #[test]
+    fn delete_plans_the_removal_of_a_script_file() {
+        let (_dir, session) = serve(&[("Module.luau", "return 1")]);
+
+        let planned = plan_entry(&session, &entry("Module", None));
+
+        assert_eq!(planned.result.kind, Some(PortKind::Removed));
+        let (file, contents) = planned.write.unwrap();
+        assert!(file.ends_with("src/Module.luau"));
+        assert_eq!(contents, None);
+    }
+
+    #[test]
+    fn edit_refuses_a_module_backed_by_a_data_file() {
+        let (_dir, session) = serve(&[("Settings.json", r#"{ "volume": 1 }"#)]);
+
+        let planned = plan_entry(&session, &entry("Settings", Some("return {}")));
+
+        assert!(planned.write.is_none());
+        assert_eq!(planned.result.kind, None);
+        let error = planned.result.error.unwrap();
+        assert!(error.contains("Settings.json"), "{}", error);
+        assert!(
+            error.contains("not a .luau or .lua script file"),
+            "{}",
+            error
+        );
+    }
+
+    #[test]
+    fn delete_refuses_a_file_that_is_not_a_script() {
+        let (_dir, session) = serve(&[("Note.txt", "keep me")]);
+
+        let planned = plan_entry(&session, &entry("Note", None));
+
+        assert!(planned.write.is_none());
+        assert_eq!(planned.result.kind, None);
+        let error = planned.result.error.unwrap();
+        assert!(error.contains("Note.txt"), "{}", error);
+        assert!(
+            error.contains("not a .luau or .lua script file"),
+            "{}",
+            error
+        );
     }
 }
